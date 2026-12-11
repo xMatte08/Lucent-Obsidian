@@ -201,6 +201,14 @@ pub struct Settings {
     /// « Seulement sur le bureau » (Lucent 2.1.5 key): the dock shows only while the desktop (or Lucent itself) is in
     /// front, hidden over every app window; the docked edge still reveals it. Off by default.
     pub desktop_only: bool,
+    /// A fullscreen app or a game hides only the bar of its own screen, for as long as it covers it.
+    pub keep_other_screens: bool,
+    /// Widgets on the bar cannot be dragged, resized, pulled off or removed.
+    pub lock_widgets: bool,
+    /// The bar's ends, inner rim and Start button cannot be dragged to resize it (Settings still can).
+    pub lock_bar_size: bool,
+    /// Family name of the interface font (`lucent_render::FONTS`).
+    pub font: String,
     /// While a fullscreen app has the dock hidden, a cursor resting still at the docked edge (no
     /// button held) for 650 ms peeks the dock. Off by default: aim flicks must never reveal it.
     pub fullscreen_dwell_reveal: bool,
@@ -276,6 +284,12 @@ pub struct Settings {
     pub win_key_menu: bool,
     /// Alt+Tab opens Lucent's window switcher instead of Windows' (on by default).
     pub alt_tab: bool,
+    /// Moving the mouse over the switcher selects the window under it (a click always works).
+    pub alt_tab_hover: bool,
+    /// Alt+Tab and the Windows key also work over administrator apps (`win32::admin_keys`, asks for rights once).
+    pub admin_keys: bool,
+    /// Hidden icons kept on the bar: exe names without `.exe`, lower case.
+    pub tray_pinned: Vec<String>,
     /// Alt+Space opens Lucent search (off by default: it is Windows' window menu and PowerToys Run's shortcut).
     pub search_hotkey: bool,
     /// "float": windows go under the dock (full-height work area); "reserve": the dock's band is taken off the
@@ -295,11 +309,15 @@ pub struct Settings {
     pub bar_outline: bool,
     /// Clock format: "auto" (the language decides) | "12h" | "24h" (any language).
     pub time_format: String,
+    /// The clock's date order: "auto" (the language's) | "dmy" (31/12/2026) | "mdy" (12/31/2026) | "ymd" (2026-12-31).
+    pub date_format: String,
     /// The dock's Start button picture: a `storage::media` file name (GIF / PNG / JPG / WebP in `widget_media`),
     /// `None` = the default mark.
     pub start_button_image_path: Option<String>,
     /// Start button width in square tiles (1 .. 4), set by dragging its edge.
     pub start_button_width: f64,
+    /// Fully round ends: a circle one tile wide, an oval when wider. Off = the app-icon square.
+    pub start_button_round: bool,
     /// Where the Start button sits: the number of bar entries (apps group, widgets) before it; 0 = first.
     pub start_slot: u32,
     /// Each screen's bar has its own look (Settings › Appearance, « Bar on screen N »); off = one look everywhere.
@@ -340,6 +358,10 @@ impl Default for Settings {
             taskbar_mode: "completely_hidden".into(),
             hide_on_fullscreen: true,
             desktop_only: false,
+            keep_other_screens: false,
+            lock_widgets: false,
+            lock_bar_size: false,
+            font: "Inter".into(),
             fullscreen_dwell_reveal: false,
             auto_hide_dock: true,
             dock_all_monitors: true,
@@ -376,6 +398,9 @@ impl Default for Settings {
             app_volume_step: 5,
             win_key_search: false,
             alt_tab: true,
+            alt_tab_hover: true,
+            admin_keys: false,
+            tray_pinned: Vec::new(),
             win_key_menu: true, // on by default (also for WinGlass users, whose settings never had the key)
             search_hotkey: false,
             window_overlap: "float".into(),
@@ -385,8 +410,10 @@ impl Default for Settings {
             auto_hide_style: "slide".into(),
             bar_outline: true,
             time_format: "auto".into(),
+            date_format: "auto".into(),
             start_button_image_path: None,
             start_button_width: 1.0,
+            start_button_round: false,
             start_slot: 0,
             bars_per_screen: false,
             custom_css: String::new(),
@@ -489,6 +516,9 @@ impl Settings {
         settings.dock_offset = if settings.dock_offset.is_finite() { settings.dock_offset.clamp(0.0, MAX_DRAG_OFFSET) } else { DEFAULT_DOCK_OFFSET };
         if !matches!(settings.time_format.as_str(), "12h" | "24h") {
             settings.time_format = "auto".into();
+        }
+        if !matches!(settings.date_format.as_str(), "dmy" | "mdy" | "ymd") {
+            settings.date_format = "auto".into();
         }
         if !matches!(settings.auto_hide_style.as_str(), "fade" | "scale") {
             settings.auto_hide_style = "slide".into();
