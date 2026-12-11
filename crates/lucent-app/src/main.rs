@@ -136,6 +136,8 @@ enum UserEvent {
     DragHover(isize, Option<(i32, i32)>),
     /// A lone Windows key press the helper process took (its number, answered through `win_key::answered`).
     WinKey(u64),
+    /// A volume key (knob, headset) the helper took from Windows: the master volume after it, and muted.
+    MasterVolume(u32, bool),
     /// An Alt+Tab key, the windows when it opens the switcher, and when it came.
     AltTab(win_key::AltKey, Option<Vec<switcher::Win>>, Instant),
 }
@@ -996,6 +998,9 @@ struct Snapshot {
     pins: Vec<apps_enum::Pin>,
 }
 
+/// Logical px left free between a maximized window and the dock, when the dock reserves its space.
+const WINDOW_GAP: f64 = 6.0;
+
 impl App {
     /// Record the bar as it is now, before a change.
     fn remember(&mut self) {
@@ -1404,7 +1409,7 @@ impl App {
     /// The keyboard helper for the keys Lucent takes over: the lone Win key (it gives the primary dock the keyboard) and
     /// Alt+Tab.
     fn sync_keys(&self) {
-        win_key::set_enabled(self.bars.first().map(|b| b.hwnd), self.settings.win_key_menu, self.settings.alt_tab);
+        win_key::set_enabled(self.bars.first().map(|b| b.hwnd), self.settings.win_key_menu, self.settings.alt_tab, true);
     }
 
     /// Hidden, ready for the next Alt+Tab (a window and its renderer take too long to build on the key press).
@@ -1551,6 +1556,7 @@ impl App {
     }
 
     /// « Réserver l'espace » while the taskbar is hidden: a band per dock off its monitor's work area.
+    /// `WINDOW_GAP` keeps maximized windows a few px clear of the dock instead of flush with it.
     fn sync_bands(&self) {
         let Some(t) = self.taskbar.as_ref().filter(|t| t.hides()) else { return };
         let s = &self.settings;
@@ -1560,7 +1566,7 @@ impl App {
                 .map(|b| {
                     let m = b.monitor_rect;
                     let o = &b.dock.settings;
-                    (MonitorRect { x: m.left, y: m.top, width: (m.right - m.left) as u32, height: (m.bottom - m.top) as u32 }, o.dock_height() + o.edge_offset(), b.scale, DockEdge::parse(&o.position))
+                    (MonitorRect { x: m.left, y: m.top, width: (m.right - m.left) as u32, height: (m.bottom - m.top) as u32 }, o.dock_height() + o.edge_offset() + WINDOW_GAP, b.scale, DockEdge::parse(&o.position))
                 })
                 .collect()
         } else {
@@ -1597,7 +1603,7 @@ impl App {
         if self.settings_save.is_some() {
             self.save_settings();
         }
-        win_key::set_enabled(None, false, false);
+        win_key::set_enabled(None, false, false, false);
         self.switcher = None;
         self.island = None;
         self.pinned.clear();
@@ -3140,6 +3146,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::WinKey(press) => self.on_win_key(press),
+            UserEvent::MasterVolume(v, muted) => {
+                if let Some(bar) = self.bars.first_mut() {
+                    bar.dock.show_master_volume(v, muted);
+                    bar.redraw();
+                }
+            }
             UserEvent::AltTab(key, wins, at) => self.on_alt_tab(event_loop, key, wins, at),
             UserEvent::DragHover(hwnd, at) => {
                 let Some(bar) = self.bars.iter().find(|b| b.hwnd.0 as isize == hwnd) else { return };
@@ -3722,6 +3734,18 @@ fn main() {
     file_drag::on_hover(Box::new(move |hwnd, at| {
         let _ = hovers.lock().send_event(UserEvent::DragHover(hwnd, at));
     }));
+    let vols = Mutex::new(proxy.clone());
+    win_key::set_volume_handler(move |vk| {
+        use lucent_core::win32::audio;
+        let state = match vk {
+            0xAD => audio::set_mute(None),
+            0xAE => audio::step(-2),
+            _ => audio::step(2),
+        };
+        if let Ok(st) = state {
+            let _ = vols.lock().send_event(UserEvent::MasterVolume(st.volume, st.muted));
+        }
+    });
     let keys = Mutex::new(proxy.clone());
     win_key::set_handler(move |press| {
         let _ = keys.lock().send_event(UserEvent::WinKey(press));

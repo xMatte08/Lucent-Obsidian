@@ -481,6 +481,19 @@ fn rearm_snapshot() {
     }
 }
 
+/// Snapshot mode: take the picture again a moment from now, once what is behind the dock has settled (the
+/// Windows taskbar was just hidden). Without it the still could keep the taskbar visible behind the glass.
+pub fn retake_snapshot_soon() {
+    if !SNAPSHOT.load(Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("lucent-resnap".into()).spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        rearm_snapshot();
+        wake();
+    });
+}
+
 /// « Visible dans les captures » on / off.
 pub fn set_snapshot(enabled: bool) {
     if SNAPSHOT.swap(enabled, Ordering::SeqCst) == enabled {

@@ -657,7 +657,9 @@ impl Widgets {
             let input = &mut self.input;
             let want = &mut self.want_icons;
             let want_pics = &mut self.want_pictures;
-            let (h, moving, close, wake) = sub.clipped([origin[0], origin[1], w, FLYOUT_MAX_H], |p| {
+            // Headroom above the card: a hover name over the first row (tray grid) may stick out of the card's top.
+            const TIP_HEADROOM: f32 = 40.0;
+            let (h, moving, close, wake) = sub.clipped([origin[0], origin[1] - TIP_HEADROOM, w, FLYOUT_MAX_H + TIP_HEADROOM], |p| {
                 // While sliding, the new content fades in over the first 60 %.
                 let fade = slide.map_or(1.0, |(_, t)| (t / 0.6).min(1.0));
                 let mut ui = Ui::new(p, m, input, acts, &c, alpha * fade);

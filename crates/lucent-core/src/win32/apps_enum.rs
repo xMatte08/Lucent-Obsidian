@@ -924,7 +924,21 @@ fn window_icon(hwnd: HWND) -> Option<HICON> {
     }
 }
 
-/// 64x64 PNG of a shell item (`shell:AppsFolder\<AUMID>`, an `.exe`) via IShellItemImageFactory:
+/// Whether the icon fills its square: at least 15 % of it differs from the backdrop. A small icon padded into a
+/// big square (with or without a thin frame) covers far less.
+fn fills_square(png: &[u8]) -> bool {
+    let Ok(img) = image::load_from_memory(png) else { return false };
+    let img = img.to_rgba8();
+    let (w, h) = img.dimensions();
+    let bg = *img.get_pixel(w / 16, h / 2);
+    let content = img
+        .pixels()
+        .filter(|p| (0..4).map(|k| (p[k] as i32 - bg[k] as i32).abs()).max().unwrap_or(0) > 40)
+        .count();
+    content * 100 >= (w * h) as usize * 15
+}
+
+/// 128x128 PNG of a shell item (`shell:AppsFolder\<AUMID>`, an `.exe`) via IShellItemImageFactory:
 /// packaged apps' real tile artwork instead of SHGetFileInfo's 32 px icon. Must run on the STA thread.
 fn shell_image_png(parsing_name: &str) -> Option<Vec<u8>> {
     use windows::Win32::Foundation::SIZE;
@@ -934,7 +948,7 @@ fn shell_image_png(parsing_name: &str) -> Option<Vec<u8>> {
     let wname = wide(parsing_name);
     unsafe {
         let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(wname.as_ptr()), None::<&IBindCtx>).ok()?;
-        let bmp = factory.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_ICONONLY).ok()?;
+        let bmp = factory.GetImage(SIZE { cx: 128, cy: 128 }, SIIGBF_ICONONLY).ok()?;
         let mut bm = BITMAP::default();
         let got = GetObjectW(bmp.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
         let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
@@ -1021,6 +1035,13 @@ pub fn icon_png(key: &str) -> Option<Vec<u8>> {
             let packaged = path.starts_with(APPS_FOLDER_PREFIX);
             if packaged || path.to_ascii_lowercase().ends_with(".exe") {
                 if let Some(png) = shell_image_png(&path) {
+                    return Some(png);
+                }
+            }
+            // A shortcut: its own icon (the one Windows shows for it) at full size, not SHGetFileInfo's 32 px icon blown up.
+            // An app that ships only a small icon comes back as a tiny picture in a big empty square: skip it then.
+            if is_shortcut(&path) {
+                if let Some(png) = shell_image_png(&path).filter(|png| fills_square(png)) {
                     return Some(png);
                 }
             }

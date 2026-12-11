@@ -185,11 +185,16 @@ const WM_REHOOK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x33;
 /// Helper -> the dock process: index in `ALT_KEYS` (WPARAM) and the helper's thread id (LPARAM). Back: answered.
 const WM_ALT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x34;
 const WM_ALT_ACK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x35;
+/// Helper -> the dock process: a volume key went down (WPARAM = its virtual-key code).
+const WM_VOL: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x36;
 /// Without an answer after this long, Alt+Tab goes to Windows.
 const ALT_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
 /// What the helper hooks (`KEYS`).
 const KEYS_WIN: u32 = 1;
 const KEYS_ALT: u32 = 2;
+/// The volume keys (a keyboard knob, headset buttons): taken from Windows, so its own volume flyout never shows,
+/// and handed to Lucent, which sets the volume and draws its own bubble.
+const KEYS_VOL: u32 = 4;
 /// Delays between a foreground change and the re-registrations: WebView2 installs its hook as it takes focus,
 /// sometimes a few hundred ms late.
 const REHOOK_DELAYS: [u64; 2] = [150, 600];
@@ -236,6 +241,13 @@ static ALT_HANDLER: std::sync::OnceLock<AltHandler> = std::sync::OnceLock::new()
 /// Dock process: what a lone Win press does (gets the press number, answered with `answered`).
 type Handler = Box<dyn Fn(u64) + Send + Sync>;
 static HANDLER: std::sync::OnceLock<Handler> = std::sync::OnceLock::new();
+type VolHandler = Box<dyn Fn(u32) + Send + Sync>;
+static VOL_HANDLER: std::sync::OnceLock<VolHandler> = std::sync::OnceLock::new();
+
+/// Called on the dock process's helper thread for each volume key press (VK_VOLUME_MUTE / DOWN / UP).
+pub fn set_volume_handler(handler: impl Fn(u32) + Send + Sync + 'static) {
+    let _ = VOL_HANDLER.set(Box::new(handler));
+}
 /// Dock process: lone Win presses handed to the handler (each carries its number), and the last one answered.
 static PRESSES: AtomicU64 = AtomicU64::new(0);
 static ANSWERED: AtomicU64 = AtomicU64::new(0);
@@ -265,8 +277,8 @@ pub fn alt_ack() {
 /// Start the helper process for the lone Win key and / or Alt+Tab, or stop it (neither, or no dock). Idempotent, and
 /// restarted when the dock window or the keys changed; the helper is killed by the thread that started it, and exits on
 /// its own when Lucent does.
-pub fn set_enabled(dock: Option<HWND>, win: bool, alt_tab: bool) {
-    let keys = if win { KEYS_WIN } else { 0 } | if alt_tab { KEYS_ALT } else { 0 };
+pub fn set_enabled(dock: Option<HWND>, win: bool, alt_tab: bool, volume: bool) {
+    let keys = if win { KEYS_WIN } else { 0 } | if alt_tab { KEYS_ALT } else { 0 } | if volume { KEYS_VOL } else { 0 };
     let dock = dock.filter(|_| keys != 0);
     if let Some(d) = dock {
         if DOCK.load(Ordering::SeqCst) != d.0 as isize || KEYS.load(Ordering::SeqCst) != keys {
@@ -314,6 +326,12 @@ fn start_or_stop(dock: Option<HWND>) {
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     if msg.message == WM_OPEN_SEARCH {
                         let _ = std::thread::Builder::new().name("lucent-winkey-open".into()).spawn(open_search);
+                        continue;
+                    }
+                    if msg.message == WM_VOL {
+                        if let Some(h) = VOL_HANDLER.get() {
+                            h(msg.wParam.0 as u32);
+                        }
                         continue;
                     }
                     if msg.message == WM_ALT {
@@ -477,6 +495,17 @@ fn alt_tab(vk: u32, pressed: bool, alt: bool) -> bool {
 unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED, PostThreadMessageW, WM_KEYDOWN, WM_SYSKEYDOWN};
     let keys = KEYS.load(Ordering::SeqCst);
+    if code == HC_ACTION as i32 && keys & KEYS_VOL != 0 {
+        let info = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
+        // VK_VOLUME_MUTE, VK_VOLUME_DOWN, VK_VOLUME_UP; a knob's driver may inject them, and those count too.
+        if (0xAD..=0xAF).contains(&info.vkCode) && info.dwExtraInfo != OWN_INPUT {
+            if matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                let tid = TARGET_THREAD.load(Ordering::SeqCst);
+                let _ = unsafe { PostThreadMessageW(tid, WM_VOL, WPARAM(info.vkCode as usize), LPARAM(0)) };
+            }
+            return LRESULT(1);
+        }
+    }
     if code == HC_ACTION as i32 && keys & KEYS_ALT != 0 && WIN_DOWN.load(Ordering::SeqCst) == 0 {
         let info = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);

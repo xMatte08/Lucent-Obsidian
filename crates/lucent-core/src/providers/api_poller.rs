@@ -149,7 +149,27 @@ fn parse_claude_usage(v: &Value) -> Value {
             tiers.push(tier(key, label, 0.0, None, Some(7.0 * 86400.0)));
         }
     }
-    json!({ "provider": "Claude", "plan": Value::Null, "tiers": tiers })
+    // The plan comes from Claude Code's sign-in (« pro », « max »…), with Max's 5x / 20x from its rate-limit tier.
+    let plan = home_file(".claude/.credentials.json").and_then(|c| {
+        let o = c.get("claudeAiOauth")?;
+        let sub = o.get("subscriptionType")?.as_str()?.to_string();
+        let mut name = match sub.as_str() {
+            "pro" => "Pro".to_string(),
+            "max" => "Max".to_string(),
+            "team" => "Team".to_string(),
+            "enterprise" => "Enterprise".to_string(),
+            other => other.to_string(),
+        };
+        if let Some(tier) = o.get("rateLimitTier").and_then(|t| t.as_str()) {
+            if tier.ends_with("_20x") {
+                name.push_str(" 20x");
+            } else if tier.ends_with("_5x") {
+                name.push_str(" 5x");
+            }
+        }
+        Some(name)
+    });
+    json!({ "provider": "Claude", "plan": plan, "tiers": tiers })
 }
 
 async fn claude_oauth_usage(token: &str) -> R<Value> {

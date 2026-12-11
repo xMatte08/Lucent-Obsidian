@@ -339,6 +339,22 @@ pub struct Dock {
     /// The wheel over an app icon: last volume sent (pid, %, when) and the last notch (fast spins).
     app_vol: Option<(u32, f64, std::time::Instant, String)>,
     app_vol_wheel: Option<std::time::Instant>,
+    /// When the volume drop came out: kept across notches so it stays up instead of popping out again.
+    vol_start: std::cell::Cell<Option<std::time::Instant>>,
+    /// The volume drop's extra half-width, eased toward the number's width (100% → 99% glides, no jump).
+    vol_ext: std::cell::Cell<Option<(f32, std::time::Instant)>>,
+    /// The drop's height last drawn (0-1) and when: a scroll while it sinks lifts it back from there, never from nothing.
+    vol_p: std::cell::Cell<Option<(f32, std::time::Instant)>>,
+    /// The volume drop's centre x, eased: moving to another app, it slides over along the bar instead of jumping.
+    vol_x: std::cell::Cell<Option<(f32, std::time::Instant)>>,
+    /// Switching the volume drop to another app: (old x, when). It sinks into the old icon, then rises over the new one.
+    vol_sw: std::cell::Cell<Option<(f32, std::time::Instant)>>,
+    /// How far the drop is out during a switch (0..1), for the number's fade.
+    vol_dip: std::cell::Cell<f32>,
+    /// The master volume after a volume key (knob, headset), taken from Windows: (%, muted, when).
+    master_vol: Option<(u32, bool, std::time::Instant)>,
+    /// The big bubble's bar fill, eased (0..1).
+    vol_fill: std::cell::Cell<Option<(f32, std::time::Instant)>>,
     pill_w: f32,
     layout: DockLayout,
     /// Animated item centres, relative to the pill centre.
@@ -518,6 +534,14 @@ impl Dock {
             cursor: (-1.0e4, -1.0e4),
             app_vol: None,
             app_vol_wheel: None,
+            vol_start: std::cell::Cell::new(None),
+            vol_ext: std::cell::Cell::new(None),
+            vol_p: std::cell::Cell::new(None),
+            vol_x: std::cell::Cell::new(None),
+            vol_sw: std::cell::Cell::new(None),
+            vol_dip: std::cell::Cell::new(1.0),
+            master_vol: None,
+            vol_fill: std::cell::Cell::new(None),
             pill_w: 0.0,
             layout: DockLayout { width: 0.0, items: Vec::new() },
             pos: HashMap::new(),
@@ -722,6 +746,18 @@ impl Dock {
 
     /// The wheel over an app icon sets that app's own volume (its mixer session, matched by exe). False when the
     /// app plays no sound (no session): the wheel then does what it did before.
+    /// A volume key changed the master volume: the big glass bubble with the bar comes out over the middle of the bar.
+    pub fn show_master_volume(&mut self, volume: u32, muted: bool) {
+        self.master_vol = Some((volume, muted, std::time::Instant::now()));
+    }
+
+    /// The master volume's bubble is the one showing: Some(muted).
+    fn vol_master(&self) -> Option<bool> {
+        let (_, muted, at) = self.master_vol?;
+        let (_, _, age) = self.vol_now()?;
+        ((at.elapsed().as_secs_f32() - age).abs() < 1e-3).then_some(muted)
+    }
+
     fn app_volume(&mut self, id: &str, lines: f32) -> bool {
         use crate::widgets::media::{exe_key, same_app};
         let Some(app) = self.apps.iter().find(|a| a.id == id) else { return false };
@@ -857,7 +893,7 @@ impl Dock {
 
     /// Something is animating that the scene must keep drawing (a widget drop).
     pub fn dropping(&self) -> bool {
-        self.melt.is_some() || self.pull.is_some() || self.lure.is_some()
+        self.melt.is_some() || self.pull.is_some() || self.lure.is_some() || self.vol_blob().is_some()
     }
 
     /// The app icon's resting rect (no magnification, no slide), CSS px in the window: the genie's target.
@@ -1439,7 +1475,14 @@ impl Dock {
         self.over_strip = st.radius.is_some();
         // The droplet swells toward the screen centre: a top dock's cursor is mirrored.
         let cy = if self.top() { pill[3] - cy } else { cy };
-        moving |= self.droplet.step(dt, (cx, cy), over && !self.side(), self.size.height, st.radius);
+        // Outside the app strip the droplet takes the size of what is under the cursor (a widget, Start, search),
+        // so a wide widget gets a wide bulge instead of the small default one.
+        let radius = st.radius.or_else(|| {
+            let key = self.key_at(self.cursor)?;
+            let w = self.layout.items.iter().find(|it| self.key(it.node) == key).map(|it| it.w)?;
+            Some(w * 0.6)
+        });
+        moving |= self.droplet.step(dt, (cx, cy), over && !self.side(), self.size.height, radius);
 
         // Window preview card: after `DELAY` on an app icon with windows, at once when moving from one card's icon to
         // another; closed once the pointer leaves the icon, the bridge and the card.
@@ -1497,10 +1540,12 @@ impl Dock {
         }
 
         // The volume shown in the label goes back to the name on its own.
-        if let Some((_, _, at, _)) = &self.app_vol {
-            let left = VOL_SHOWN - at.elapsed().as_secs_f32();
+        if let Some((_, _, age)) = self.vol_now() {
+            let left = VOL_SHOWN - age;
             if left > 0.0 {
-                wake = Some(wake.map_or(left, |o: f32| o.min(left)));
+                // ~60 Hz while the bubble rises and while it fades out, else once when it goes.
+                let next = 0.016;
+                wake = Some(wake.map_or(next, |o: f32| o.min(next)));
             }
         }
         // App-name label over the largest icon (not under an open preview card).
@@ -1599,10 +1644,10 @@ impl Dock {
         }
         self.widgets.end_frame();
         self.paint_sbars(&mut p);
-        self.paint_icon_volume(&mut p, m, &slots);
         // From here on, a layer of its own: these cards hide the texts of an open flyout under them.
         let (mut quads, mut texts) = (std::mem::take(&mut p.quads), std::mem::take(&mut p.texts));
         self.paint_label(&mut p, m, &slots);
+        self.paint_icon_volume(&mut p, m, &slots);
         self.paint_preview(&mut p, m);
         self.paint_menu(&mut p, m);
         self.paint_pull(&mut p, &tiles);
@@ -1794,25 +1839,51 @@ impl Dock {
         }
     }
 
-    /// Right after a wheel notch on an app icon: its volume on the icon, a dark disc with the number.
-    fn paint_icon_volume(&self, p: &mut Painter, m: &mut dyn Measure, slots: &[(usize, f32, f32)]) {
-        let Some((_, v, at, id)) = &self.app_vol else { return };
-        let left = VOL_SHOWN - at.elapsed().as_secs_f32();
-        if left <= 0.0 {
+    /// Right after a wheel notch on an app icon: its volume, written on the glass drop `vol_blob` raises over it.
+    fn paint_icon_volume(&self, p: &mut Painter, m: &mut dyn Measure, _slots: &[(usize, f32, f32)]) {
+        if self.pull.is_some() || self.lure.is_some() || self.melt.is_some() {
             return;
         }
-        let Some(si) = slots.iter().position(|&(i, _, _)| self.apps.get(i).is_some_and(|a| &a.id == id)) else { return };
-        let (_, _, w) = slots[si];
-        let r = self.rect_of(&Key::App(id.clone()), w);
-        let shift = self.motion.get(si).map_or(0.0, |mo| mo.shift);
-        let a = (left / 0.25).min(1.0);
-        let side = self.size.icon.min(r[3]);
-        let (cx, cy) = (r[0] + shift + w / 2.0, r[1] + r[3] / 2.0);
-        p.quad(Quad::new(cx - side / 2.0, cy - side / 2.0, side, side, [0.0, 0.0, 0.0, 0.62]).radius(side * 0.28).opacity(a));
-        let label = format!("{}", v.round());
-        let size = (side * 0.42).max(10.0);
+        let Some((_, v, age)) = self.vol_now() else { return };
+        let Some((b, _)) = self.vol_blob() else { return };
+        let out_for = self.vol_out_for().unwrap_or(0.0);
+        let a = ((out_for - 0.12) / 0.15).clamp(0.0, 1.0) * ((VOL_SHOWN - age - 0.12) / 0.12).clamp(0.0, 1.0);
+        let a = a * ((self.vol_dip.get() - 0.5) / 0.5).clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let pill = self.pill();
+        let (cx, cy) = (pill[0] + pill[2] / 2.0 + b[0], pill[1] + pill[3] / 2.0 + b[1]);
+        let label = format!("{}%", v.round());
+        let size = self.size.small;
         let tw = m.measure(&label, TextStyle { size: size * p.s, weight: 700, icons: false })[0] / p.s;
-        p.text(m, &label, size, 700, false, cx - tw / 2.0, cy, false, [1.0, 1.0, 1.0, a]);
+        let Some(muted) = self.vol_master() else {
+            p.text(m, &label, size, 700, false, cx - tw / 2.0, cy, false, with_alpha(self.theme.text, a));
+            return;
+        };
+        // The big bubble: speaker, bar, number, across the drop (half-width = r + ext).
+        let ink = with_alpha(self.theme.text, a);
+        let half = b[2] + self.vol_ext.get().map_or(104.0, |(e, _)| e);
+        let (left, right) = (cx - half + 14.0, cx + half - 14.0);
+        use crate::widgets::ui::glyph;
+        let icon = if muted || v <= 0.0 { glyph::MUTE } else { glyph::VOLUME[((v / 34.0) as usize).min(3)] };
+        let isz = size * 1.35;
+        p.text(m, &icon.to_string(), isz, 400, true, left, cy, false, ink);
+        let num_w = m.measure("100%", TextStyle { size: size * p.s, weight: 700, icons: false })[0] / p.s;
+        p.text(m, &label, size, 700, false, right - tw, cy, false, ink);
+        let bx = left + isz + 10.0;
+        let bw = (right - num_w - 10.0 - bx).max(10.0);
+        let goal = if muted { 0.0 } else { (v as f32 / 100.0).clamp(0.0, 1.0) };
+        let fill = match self.vol_fill.get() {
+            Some((f, t)) => f + (goal - f) * (1.0 - (-t.elapsed().as_secs_f32() * 16.0).exp()),
+            None => goal,
+        };
+        self.vol_fill.set(Some((fill, std::time::Instant::now())));
+        let bh = 6.0;
+        p.quad(Quad::new(bx, cy - bh / 2.0, bw, bh, with_alpha(self.theme.text, 0.18 * a)).radius(bh / 2.0));
+        if fill > 0.001 {
+            p.quad(Quad::new(bx, cy - bh / 2.0, (bw * fill).max(bh), bh, with_alpha(self.theme.text, if muted { 0.35 } else { 0.92 } * a)).radius(bh / 2.0));
+        }
     }
 
     fn paint_label(&self, p: &mut Painter, m: &mut dyn Measure, slots: &[(usize, f32, f32)]) {
@@ -1820,6 +1891,10 @@ impl Dock {
             return;
         }
         let Some(id) = &self.label_app else { return };
+        // The volume bubble takes the label's place while it shows.
+        if self.app_vol.as_ref().is_some_and(|(_, _, at, vid)| vid == id && at.elapsed().as_secs_f32() < VOL_SHOWN) {
+            return;
+        }
         let Some(si) = slots.iter().position(|&(i, _, _)| self.apps.get(i).is_some_and(|a| &a.id == id)) else { return };
         let (i, _, w) = slots[si];
         let app = &self.apps[i];
@@ -1842,6 +1917,10 @@ impl Dock {
 
     fn paint_preview(&self, p: &mut Painter, m: &mut dyn Measure) {
         let Some(pv) = &self.preview else { return };
+        // While the wheel sets this app's volume, the card steps aside for the volume bubble.
+        if self.app_vol.as_ref().is_some_and(|(_, _, at, id)| *id == pv.app && at.elapsed().as_secs_f32() < VOL_SHOWN) {
+            return;
+        }
         let t = &self.theme;
         let a = self.preview_alpha;
         let rtl = self.rtl();
@@ -2560,7 +2639,7 @@ impl Dock {
         if let Some(d) = self.melt {
             return d.shape(self.size.height, self.top());
         }
-        self.pull_blob().or_else(|| self.lure_blob()).map_or([0.0; 4], |(b, _)| b)
+        self.pull_blob().or_else(|| self.lure_blob()).or_else(|| self.vol_blob()).map_or([0.0; 4], |(b, _)| b)
     }
 
     /// The widget a floating card carried over this bar would land in front of (its instance); None = at the end.
@@ -2602,7 +2681,125 @@ impl Dock {
             let w = d.key.and_then(|k| self.widgets.widths.get(k)).copied().unwrap_or(0.0);
             return (w * 0.5 - d.size * 0.5).max(0.0) + d.size * 0.5 * d.squash();
         }
-        self.pull_blob().or_else(|| self.lure_blob()).map_or(0.0, |(_, e)| e)
+        self.pull_blob().or_else(|| self.lure_blob()).or_else(|| self.vol_blob()).map_or(0.0, |(_, e)| e)
+    }
+
+    /// The volume drop: after a wheel notch on an app icon, a glass drop swells out of the capsule over the icon,
+    /// overshoots a little like liquid and settles, held to the bar by a neck; it sinks back in before it goes.
+    /// Returns (`[x, y, r, k]` from the pill centre, extra half-width) like the widget drops.
+    /// The volume shown now, from an app icon or the music tile: (centre x in the window, %, seconds since).
+    fn vol_now(&self) -> Option<(f32, f64, f32)> {
+        let app = self.app_vol.as_ref().and_then(|(_, v, at, id)| {
+            let slots = self.layout.slots();
+            let si = slots.iter().position(|&(i, _, _)| self.apps.get(i).is_some_and(|a| &a.id == id))?;
+            let (_, _, w) = slots[si];
+            let r = self.rect_of(&Key::App(id.clone()), w);
+            let shift = self.motion.get(si).map_or(0.0, |mo| mo.shift);
+            Some((r[0] + shift + w / 2.0, *v, at.elapsed().as_secs_f32()))
+        });
+        let tile = crate::widgets::media::VOL_DROP.lock().ok().and_then(|d| d.map(|(x, v, at)| (x, v, at.elapsed().as_secs_f32())));
+        let pill = self.pill();
+        let master = self.master_vol.map(|(v, _, at)| (pill[0] + pill[2] / 2.0, v as f64, at.elapsed().as_secs_f32()));
+        [app, tile, master].into_iter().flatten().filter(|&(_, _, age)| age < VOL_SHOWN).min_by(|a, b| a.2.total_cmp(&b.2))
+    }
+
+    /// Seconds since the volume drop came out (the first notch of a run, not the last one).
+    fn vol_out_for(&self) -> Option<f32> {
+        let Some((_, _, age)) = self.vol_now() else {
+            self.vol_start.set(None);
+            self.vol_ext.set(None);
+            self.vol_p.set(None);
+            self.vol_x.set(None);
+            self.vol_sw.set(None);
+            self.vol_dip.set(1.0);
+            self.vol_fill.set(None);
+            return None;
+        };
+        let start = self.vol_start.get().unwrap_or_else(|| {
+            let s = std::time::Instant::now() - std::time::Duration::from_secs_f32(age);
+            self.vol_start.set(Some(s));
+            s
+        });
+        Some(start.elapsed().as_secs_f32())
+    }
+
+    fn vol_blob(&self) -> Option<([f32; 4], f32)> {
+        let out_for = self.vol_out_for()?;
+        let (cx, v, age) = self.vol_now()?;
+        if self.side() {
+            return None;
+        }
+        let pill = self.pill();
+        let h = self.size.height;
+        let big = self.vol_master().is_some();
+        let r = if big { (h * 0.44).max(14.0) } else { (h * 0.34).max(10.0) };
+        // Room for the number: about 0.62 em per glyph at the label size.
+        let chars = format!("{}%", v.round()).chars().count() as f32;
+        let target = if big { 104.0 } else { (chars * self.size.small * 0.62 * 0.5 + 8.0 - r).max(0.0) };
+        let now = std::time::Instant::now();
+        let ext = match self.vol_ext.get() {
+            Some((cur, t)) if out_for > 0.0 => cur + (target - cur) * (1.0 - (-t.elapsed().as_secs_f32() * 14.0).exp()),
+            _ => target,
+        };
+        self.vol_ext.set(Some((ext, now)));
+        // Out with a springy overshoot (0.38 s), back into the bar over the last 0.3 s.
+        let t_in = (out_for / 0.38).min(1.0);
+        let back = 1.70158;
+        let out = 1.0 + (back + 1.0) * (t_in - 1.0).powi(3) + back * (t_in - 1.0).powi(2);
+        let t_out = ((VOL_SHOWN - age) / 0.3).min(1.0);
+        // Another app's volume while the drop is out: it sinks back into the old icon (0.16 s), then rises over the
+        // new one with the same springy overshoot (0.38 s).
+        const SINK: f32 = 0.16;
+        const RISE: f32 = 0.38;
+        // `vol_x` holds the x of the app the drop belongs to: a new one starts a switch from the old x, once.
+        if let Some((last, _)) = self.vol_x.get() {
+            if (last - cx).abs() > 4.0 {
+                // Already sinking: keep sinking where it is; otherwise sink from where it was drawn.
+                let from = match self.vol_sw.get() {
+                    Some((old, t)) if t.elapsed().as_secs_f32() < SINK => old,
+                    _ => last,
+                };
+                let at = match self.vol_sw.get() {
+                    Some((_, t)) if t.elapsed().as_secs_f32() < SINK => t,
+                    _ => now,
+                };
+                self.vol_sw.set(Some((from, at)));
+            }
+        }
+        self.vol_x.set(Some((cx, now)));
+        let (cx, dip) = match self.vol_sw.get() {
+            Some((old, t)) => {
+                let e = t.elapsed().as_secs_f32();
+                if e < SINK {
+                    let u = e / SINK;
+                    (old, 1.0 - u * u * (3.0 - 2.0 * u))
+                } else if e < SINK + RISE {
+                    let u = (e - SINK) / RISE;
+                    (cx, 1.0 + (back + 1.0) * (u - 1.0).powi(3) + back * (u - 1.0).powi(2))
+                } else {
+                    self.vol_sw.set(None);
+                    (cx, 1.0)
+                }
+            }
+            None => (cx, 1.0),
+        };
+        self.vol_dip.set(dip.clamp(0.0, 1.0));
+        let mut p = out * (t_out * t_out * (3.0 - 2.0 * t_out)) * dip;
+        // Scrolled again while it was sinking back: it climbs back up from where it is (eased), not out of nowhere.
+        if let Some((prev, t)) = self.vol_p.get() {
+            if t_in >= 1.0 && p > prev + 0.001 {
+                p = prev + (p - prev) * (1.0 - (-t.elapsed().as_secs_f32() * 12.0).exp());
+            }
+        }
+        self.vol_p.set(Some((p, now)));
+        let rise = (h * 0.5 + r + if big { 22.0 } else { 17.0 }) * p;
+        if rise < 1.0 {
+            return None;
+        }
+        // The neck: thick at first, thinner once the drop is out, never letting go.
+        let k = h * 0.7 * (1.0 - 0.65 * p.min(1.0)) + 3.0;
+        let x = cx - (pill[0] + pill[2] / 2.0);
+        Some(([x, if self.top() { rise } else { -rise }, r, k], ext))
     }
 
     /// While a widget is dragged off the bar: a drop under the pointer, joined to the capsule by a neck that thins as it

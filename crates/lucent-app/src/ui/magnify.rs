@@ -24,6 +24,18 @@ pub fn magnify_scale(distance_in_slots: f32) -> f32 {
     MAG_PROFILE[i] + (MAG_PROFILE[i + 1] - MAG_PROFILE[i]) * k
 }
 
+/// Smooth bell like the macOS Dock: the hovered icon grows most, its neighbours a little, nothing shrinks.
+/// Peak +32 %, ~+13 % one slot away, ~+1 % two slots away; every icon stays in its slot (no sideways shift).
+pub fn bell_scale(distance_in_slots: f32) -> f32 {
+    let x = distance_in_slots;
+    if !x.is_finite() {
+        return 1.0;
+    }
+    const PEAK: f32 = 0.32;
+    const SIGMA: f32 = 0.75;
+    1.0 + PEAK * (-(x * x) / (2.0 * SIGMA * SIGMA)).exp()
+}
+
 /// Lay a strip out with the given scales: slots packed with their resting gaps, the strip point under `cursor_x`
 /// kept fixed, then clamped inside the resting bounds. Returns (final scales, shift of each slot).
 pub fn layout_strip(lefts: &[f32], widths: &[f32], scales_in: &[f32], cursor_x: f32) -> (Vec<f32>, Vec<f32>) {
@@ -137,23 +149,23 @@ impl Magnifier {
         }
         let cx = cursor_x.clamp(left, right);
         for (i, &(l, w)) in slots.iter().enumerate() {
-            let profile = magnify_scale((cx - (l + w / 2.0)) / slot.max(1.0));
+            let profile = bell_scale((cx - (l + w / 2.0)) / slot.max(1.0));
             let target = 1.0 + (profile.min(cap) - 1.0) * self.weight;
             self.scales[i] += (target - self.scales[i]) * k;
             if (target - self.scales[i]).abs() > 0.002 {
                 moving = true;
             }
         }
-        let lefts: Vec<f32> = slots.iter().map(|s| s.0).collect();
-        let widths: Vec<f32> = slots.iter().map(|s| s.1).collect();
-        let (scales, shifts) = layout_strip(&lefts, &widths, &self.scales, cx);
+        // Each icon grows in its own slot: no packing, so nothing slides sideways while the cursor moves.
+        let scales = self.scales.clone();
+        let shifts = vec![0.0; n];
         let mut best: Option<usize> = None;
         let out = (0..n)
             .map(|i| {
                 if best.is_none_or(|b| scales[i] > scales[b]) {
                     best = Some(i);
                 }
-                let grow = (scales[i] - 1.0).max(0.0) / (MAG_PEAK - 1.0);
+                let grow = ((scales[i] - 1.0).max(0.0) / 0.32).min(1.0);
                 SlotMotion { shift: shifts[i], scale: scales[i], lift: -MAG_LIFT * grow }
             })
             .collect();

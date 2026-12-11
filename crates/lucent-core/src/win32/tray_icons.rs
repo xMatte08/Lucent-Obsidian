@@ -467,6 +467,12 @@ fn window_icon_of(pids: &HashSet<u32>) -> Option<String> {
         .find_map(|w| apps_enum::icon_data_url(&format!("hwnd:{}", w.hwnd.0 as isize)))
 }
 
+/// The file holds at least one icon of its own (not just the generic program glyph the shell would draw).
+fn exe_has_icon(exe: &str) -> bool {
+    let wide: Vec<u16> = exe.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { windows::Win32::UI::Shell::ExtractIconExW(windows::core::PCWSTR(wide.as_ptr()), -1, None, None, 0) > 0 }
+}
+
 pub fn list() -> Vec<TrayIcon> {
     let entries = live_entries();
     // Live UIA names when Windows already exposes the tray (never revealed for this).
@@ -490,9 +496,15 @@ pub fn list() -> Vec<TrayIcon> {
             .find(|(exe, _)| *exe == lower)
             .map(|(_, n)| n.clone())
             .unwrap_or_else(|| candidates_for(&e.exe, &e.tooltip).into_iter().next().unwrap_or_default());
-        let icon_png = apps_enum::icon_data_url(&e.exe)
-            .or_else(|| window_icon_of(&pids(&lower)))
-            .or_else(|| e.snapshot.as_ref().map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png))));
+        // The .exe's own icon at full resolution when it has one; the shell's snapshot (16 px) only for an .exe
+        // without icons of its own, which would otherwise give the generic program glyph.
+        let snapshot = || e.snapshot.as_ref().map(|png| format!("data:image/png;base64,{}", STANDARD.encode(png)));
+        let icon_png = if exe_has_icon(&e.exe) {
+            apps_enum::icon_data_url(&e.exe).or_else(snapshot)
+        } else {
+            snapshot().or_else(|| apps_enum::icon_data_url(&e.exe))
+        }
+        .or_else(|| window_icon_of(&pids(&lower)));
         out.push(TrayIcon { id: e.id, name: clean_name(&name), is_self: lower == own, exe: e.exe, icon_png, is_hidden_overflow: !e.promoted });
     }
     // Taskbar-promoted icons first, then alphabetical (stable while apps come and go).
@@ -701,6 +713,11 @@ pub enum TrayHost {
     /// Electron `Tray` (O+Connect and other Electron apps): `WM_APP + 1`, wParam = icon id, lParam = mouse message; the
     /// click fires on the button down.
     Electron,
+    /// lxn / tailscale `walk` (Tailscale): `WM_USER + 3` (the first message walk allocates for its sink class),
+    /// NOTIFYICON_VERSION_4 (lParam = event, wParam = x, y).
+    Walk,
+    /// H.NotifyIcon (WinUI / WPF apps, WhatsApp): `WM_USER`, version 4 (lParam = event, wParam = x, y).
+    HNotify,
 }
 
 /// The host a hidden, untitled top-level window stands for, from its class name.
@@ -710,10 +727,14 @@ pub fn tray_host(class: &str) -> Option<TrayHost> {
         Some(TrayHost::WinForms)
     } else if class.starts_with("WPFTaskbarIcon_") {
         Some(TrayHost::Wpf)
-    } else if class == "QTrayIconMessageWindowClass" {
+    } else if class == "QTrayIconMessageWindowClass" || (class.starts_with("Qt") && class.ends_with("TrayIconMessageWindowClass")) {
         Some(TrayHost::Qt)
     } else if class == "Electron_NotifyIconHostWindow" {
         Some(TrayHost::Electron)
+    } else if class == "WalkNotifyIconSink" {
+        Some(TrayHost::Walk)
+    } else if class.starts_with("H.NotifyIcon_") {
+        Some(TrayHost::HNotify)
     } else {
         None
     }
@@ -731,7 +752,13 @@ pub fn tray_click_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, i
         // shortcut: 3 = the first Tray an Electron app creates (ids start at 2 + 1); an app that rebuilt its icon has a
         // later id, the click is then ignored and open_target falls through to relaunching the exe.
         TrayHost::Electron => vec![(WM_APP + 1, 3, down)],
+        TrayHost::Walk => vec![(WM_USER + 3, xy(x, y), NIN_SELECT as isize)],
+        TrayHost::HNotify => vec![(WM_USER, xy(x, y), down), (WM_USER, xy(x, y), up)],
     }
+}
+
+fn xy(x: i32, y: i32) -> usize {
+    ((y as u16 as usize) << 16) | x as u16 as usize
 }
 
 /// Which host to click when an app owns several: a precise framework window wins over the WinForms class, which
@@ -739,16 +766,12 @@ pub fn tray_click_messages(host: TrayHost, x: i32, y: i32) -> Vec<(u32, usize, i
 fn host_rank(host: TrayHost) -> u8 {
     match host {
         TrayHost::WinForms => 0,
-        TrayHost::Wpf | TrayHost::Qt | TrayHost::Electron => 1,
+        TrayHost::Wpf | TrayHost::Qt | TrayHost::Electron | TrayHost::Walk | TrayHost::HNotify => 1,
     }
 }
 
-/// Post a left click to the app's tray icon host, as the shell would: `AllowSetForegroundWindow` first so the app may
-/// raise its window, `PostMessageW` only (a hung app never blocks Lucent). False when no known host exists or Windows
-/// refused the post (an elevated app: UIPI), and when nothing of the app showed within `CLICK_ANSWER` (wrong host
-/// guessed, or an app that opens on double-click only): the caller then tries its next way.
-fn post_tray_click(pids: &HashSet<u32>) -> bool {
-    const CLICK_ANSWER: Duration = Duration::from_millis(900);
+/// The app's hidden tray-icon host window, when its framework is one Lucent knows.
+fn find_host(pids: &HashSet<u32>) -> Option<(HWND, u32, TrayHost)> {
     struct Ctx<'a> {
         pids: &'a HashSet<u32>,
         found: Option<(HWND, u32, TrayHost)>,
@@ -771,7 +794,16 @@ fn post_tray_click(pids: &HashSet<u32>) -> bool {
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
     }
-    let Some((hwnd, pid, host)) = ctx.found else { return false };
+    ctx.found
+}
+
+/// Post a left click to the app's tray icon host, as the shell would: `AllowSetForegroundWindow` first so the app may
+/// raise its window, `PostMessageW` only (a hung app never blocks Lucent). False when no known host exists or Windows
+/// refused the post (an elevated app: UIPI), and when nothing of the app showed within `CLICK_ANSWER` (wrong host
+/// guessed, or an app that opens on double-click only): the caller then tries its next way.
+fn post_tray_click(pids: &HashSet<u32>) -> bool {
+    const CLICK_ANSWER: Duration = Duration::from_millis(900);
+    let Some((hwnd, pid, host)) = find_host(pids) else { return false };
     let shown_before: HashSet<isize> = windows_of(pids).iter().filter(|w| w.visible).map(|w| w.hwnd.0 as isize).collect();
     let fg_before = unsafe { GetForegroundWindow() };
     let mut cursor = POINT::default();

@@ -8,6 +8,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
+/// The music tile's volume for the dock's glass drop: (tile centre x in the dock window, %, when). The dock raises
+/// the same liquid drop over the tile as over an app icon, instead of the old dark badge.
+pub static VOL_DROP: std::sync::Mutex<Option<(f32, f64, Instant)>> = std::sync::Mutex::new(None);
+
 use lucent_core::win32::media_smtc::MediaCommand;
 use lucent_render::Quad;
 use serde_json::{Value, json};
@@ -172,6 +176,18 @@ impl Media {
         let Some(until) = self.badge_until else { return };
         if Instant::now() >= until {
             self.badge_until = None;
+            return;
+        }
+        // Shown by the dock as a glass drop over the tile (see `VOL_DROP`).
+        if let Some((_, p)) = self.app_volume {
+            let _ = m;
+            if let Ok(mut d) = VOL_DROP.lock() {
+                if d.is_none_or(|(_, v, at)| at < p.at || v != p.value) {
+                    *d = Some((r[0] + r[2] / 2.0, p.value, p.at));
+                }
+            }
+        }
+        if true {
             return;
         }
         ui.wake_in(until.saturating_duration_since(Instant::now()).as_secs_f32());
