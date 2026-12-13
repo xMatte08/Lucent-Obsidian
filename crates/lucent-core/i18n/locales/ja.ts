@@ -552,6 +552,7 @@ export const ja: Dictionary = {
   "settings.taskbar.hintAutoHide": "端にカーソルを合わせるまで画面外に隠れます",
   "settings.taskbar.hintKeep": "そのまま",
   "settings.keysNotice": "キーはユーザーアカウント用に Windows DPAPI で暗号化され、設定したプロバイダー以外にこの PC から送られることはありません。",
+  "settings.appAttentionFlash": "アプリが注意を求めたらドックのアイコンを点滅させる",
   "settings.aiLimits": "AI の利用上限",
   "settings.localCli": "ローカル CLI の資格情報を使う",
   "settings.localCliHint": "キーが未設定のとき、Claude Code (~/.claude)、Codex (~/.codex)、Gemini CLI (~/.gemini) のサインインを読み取ります",

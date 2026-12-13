@@ -552,6 +552,7 @@ export const uk: Dictionary = {
   "settings.taskbar.hintAutoHide": "Ховається за край екрана, доки ви не наведете на нього курсор",
   "settings.taskbar.hintKeep": "Без змін",
   "settings.keysNotice": "Ключі шифруються за допомогою Windows DPAPI для вашого облікового запису й залишають цей ПК лише для надсилання до налаштованого вами сервісу.",
+  "settings.appAttentionFlash": "Блимати значками в доці, коли застосунок потребує уваги",
   "settings.aiLimits": "Ліміти використання ШІ",
   "settings.localCli": "Використовувати облікові дані локальних CLI",
   "settings.localCliHint": "Зчитує вхід Claude Code (~/.claude), Codex (~/.codex) і Gemini CLI (~/.gemini), якщо ключ не задано",

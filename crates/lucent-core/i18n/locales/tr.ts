@@ -552,6 +552,7 @@ export const tr: Dictionary = {
   "settings.taskbar.hintAutoHide": "Kenarın üzerine gelene kadar ekran dışına çekilir",
   "settings.taskbar.hintKeep": "Dokunulmaz",
   "settings.keysNotice": "Anahtarlar, kullanıcı hesabınız için Windows DPAPI ile şifrelenir ve yapılandırdığınız sağlayıcı dışında bu bilgisayardan asla çıkmaz.",
+  "settings.appAttentionFlash": "Bir uygulama dikkat istediğinde dock simgelerini yanıp söndür",
   "settings.aiLimits": "Yapay zekâ kullanım sınırları",
   "settings.localCli": "Yerel CLI kimlik bilgilerini kullan",
   "settings.localCliHint": "Anahtar yoksa Claude Code (~/.claude), Codex (~/.codex) ve Gemini CLI (~/.gemini) oturumlarını okur",

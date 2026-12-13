@@ -552,6 +552,7 @@ export const ar: Dictionary = {
   "settings.taskbar.hintAutoHide": "يختفي خارج الشاشة حتى تمرر المؤشر على الحافة",
   "settings.taskbar.hintKeep": "يبقى كما هو",
   "settings.keysNotice": "تُشفَّر المفاتيح بـ Windows DPAPI لحساب المستخدم الخاص بك، ولا تغادر هذا الجهاز إلا إلى المزوّد الذي تهيئه.",
+  "settings.appAttentionFlash": "وميض أيقونات الشريط عندما يطلب تطبيق الانتباه",
   "settings.aiLimits": "حدود استخدام الذكاء الاصطناعي",
   "settings.localCli": "استخدام بيانات اعتماد CLI المحلية",
   "settings.localCliHint": "يقرأ جلسات Claude Code (~/.claude) وCodex (~/.codex) وGemini CLI (~/.gemini) عند عدم تعيين مفتاح",

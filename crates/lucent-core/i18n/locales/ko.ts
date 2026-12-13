@@ -552,6 +552,7 @@ export const ko: Dictionary = {
   "settings.taskbar.hintAutoHide": "가장자리에 마우스를 올릴 때까지 화면 밖으로 숨습니다",
   "settings.taskbar.hintKeep": "그대로 둠",
   "settings.keysNotice": "키는 사용자 계정에 대해 Windows DPAPI로 암호화되며, 설정한 제공업체로 보낼 때 외에는 이 PC 밖으로 나가지 않습니다.",
+  "settings.appAttentionFlash": "앱이 주의를 요청하면 독 아이콘 깜박이기",
   "settings.aiLimits": "AI 사용 한도",
   "settings.localCli": "로컬 CLI 자격 증명 사용",
   "settings.localCliHint": "키가 없으면 Claude Code (~/.claude), Codex (~/.codex), Gemini CLI (~/.gemini)의 로그인 정보를 읽습니다",

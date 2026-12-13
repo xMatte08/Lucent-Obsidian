@@ -558,6 +558,8 @@ export const nl: Dictionary = {
   "settings.taskbar.hintKeep": "Blijft ongewijzigd",
 
   "settings.keysNotice": "Sleutels worden versleuteld met Windows DPAPI voor jouw gebruikersaccount en verlaten deze pc nooit, behalve naar de dienst die je instelt.",
+
+  "settings.appAttentionFlash": "Dock-pictogrammen laten knipperen als een app aandacht vraagt",
   "settings.aiLimits": "Gebruikslimieten van AI",
   "settings.localCli": "Lokale CLI-aanmeldgegevens gebruiken",
   "settings.localCliHint": "Leest de aanmeldingen van Claude Code (~/.claude), Codex (~/.codex) en Gemini CLI (~/.gemini) als er geen sleutel is ingesteld",

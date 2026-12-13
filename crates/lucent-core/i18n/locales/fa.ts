@@ -552,6 +552,7 @@ export const fa: Dictionary = {
   "settings.taskbar.hintAutoHide": "تا وقتی روی لبه نروید بیرون از صفحه جمع می‌شود",
   "settings.taskbar.hintKeep": "دست‌نخورده",
   "settings.keysNotice": "کلیدها با DPAPI ویندوز برای حساب کاربری شما رمزگذاری می‌شوند و جز به ارائه‌دهنده‌ای که تنظیم می‌کنید از این رایانه خارج نمی‌شوند.",
+  "settings.appAttentionFlash": "چشمک زدن آیکون\u200cهای داک وقتی برنامه\u200cای توجه می\u200cخواهد",
   "settings.aiLimits": "محدودیت‌های مصرف هوش مصنوعی",
   "settings.localCli": "استفاده از اعتبارنامه‌های CLI محلی",
   "settings.localCliHint": "وقتی کلیدی تنظیم نشده، ورودهای Claude Code (~/.claude)، Codex (~/.codex) و Gemini CLI (~/.gemini) خوانده می‌شود",

@@ -552,6 +552,7 @@ export const ru: Dictionary = {
   "settings.taskbar.hintAutoHide": "Уходит за экран, пока не наведёте курсор на край",
   "settings.taskbar.hintKeep": "Без изменений",
   "settings.keysNotice": "Ключи шифруются Windows DPAPI для вашей учётной записи и покидают этот ПК только для отправки настроенному вами сервису.",
+  "settings.appAttentionFlash": "Мигать значками в доке, когда приложение требует внимания",
   "settings.aiLimits": "Лимиты использования ИИ",
   "settings.localCli": "Использовать учётные данные локальных CLI",
   "settings.localCliHint": "Читает входы Claude Code (~/.claude), Codex (~/.codex) и Gemini CLI (~/.gemini), если ключ не задан",

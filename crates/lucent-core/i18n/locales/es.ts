@@ -552,6 +552,7 @@ export const es: Dictionary = {
   "settings.taskbar.hintAutoHide": "Se esconde fuera de la pantalla hasta que pasas por el borde",
   "settings.taskbar.hintKeep": "Sin cambios",
   "settings.keysNotice": "Las claves se cifran con DPAPI de Windows para tu cuenta y nunca salen de este PC salvo hacia el proveedor que configures.",
+  "settings.appAttentionFlash": "Hacer parpadear los iconos del dock cuando una app pide atención",
   "settings.aiLimits": "Límites de uso de IA",
   "settings.localCli": "Usar credenciales de CLI locales",
   "settings.localCliHint": "Lee las sesiones de Claude Code (~/.claude), Codex (~/.codex) y Gemini CLI (~/.gemini) cuando no hay clave",

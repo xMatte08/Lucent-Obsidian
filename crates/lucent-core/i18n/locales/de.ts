@@ -552,6 +552,7 @@ export const de: Dictionary = {
   "settings.taskbar.hintAutoHide": "Verschwindet vom Bildschirm, bis du über den Rand fährst",
   "settings.taskbar.hintKeep": "Bleibt unverändert",
   "settings.keysNotice": "Schlüssel werden mit Windows DPAPI für dein Benutzerkonto verschlüsselt und verlassen diesen PC nur zum von dir konfigurierten Anbieter.",
+  "settings.appAttentionFlash": "Dock-Symbole blinken lassen, wenn eine App Aufmerksamkeit verlangt",
   "settings.aiLimits": "KI-Nutzungslimits",
   "settings.localCli": "Lokale CLI-Anmeldedaten verwenden",
   "settings.localCliHint": "Liest die Anmeldungen von Claude Code (~/.claude), Codex (~/.codex) und Gemini CLI (~/.gemini), wenn kein Schlüssel gesetzt ist",
