@@ -1178,6 +1178,8 @@ impl Dock {
             return false;
         }
         self.attention_apps = apps;
+        // Nostro: a new request starts its three jumps again.
+        self.attention_phase = None;
         true
     }
 
@@ -1191,7 +1193,12 @@ impl Dock {
         // Nostro: saltella come sul Mac (un salto, un rimbalzo piccolo, una pausa) invece di lampeggiare.
         let (_, start) = *self.attention_phase.get_or_insert((true, now));
         let cycle = ATTENTION_HALF_PERIOD.as_secs_f32() * 2.4;
-        let t = now.saturating_duration_since(start).as_secs_f32() % cycle;
+        let elapsed = now.saturating_duration_since(start).as_secs_f32();
+        // Three jumps, then the icon rests (it still waits for the app to be opened).
+        if elapsed >= cycle * 3.0 {
+            return (0.0, None);
+        }
+        let t = elapsed % cycle;
         let (jump, hop) = (0.42, 0.22);
         let h = self.size.icon * 0.42;
         let arc = |u: f32| 4.0 * u * (1.0 - u);
@@ -3309,6 +3316,7 @@ mod tests {
         assert!(d.set_attention_apps(HashSet::from(["a".to_string()])));
         assert_eq!(d.attention_frame(now, &slots), (0.0, Some(1.0 / 60.0)));
         assert!(d.attention_frame(now + Duration::from_millis(210), &slots).0 > 0.0);
+        assert_eq!(d.attention_frame(now + Duration::from_secs(4), &slots), (0.0, None), "three jumps, then rest");
         assert!(!d.set_attention_apps(HashSet::from(["a".to_string()])));
         assert!(d.set_attention_apps(HashSet::from(["absent".to_string()])));
         assert_eq!(d.attention_frame(now, &slots), (0.0, None));
