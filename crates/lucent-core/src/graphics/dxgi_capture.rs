@@ -964,7 +964,38 @@ fn cursor_pos() -> Option<(i32, i32)> {
     unsafe { GetCursorPos(&mut p) }.ok().map(|_| (p.x, p.y))
 }
 
+/// Nostro: every 300 ms, keep the dock capturable while the Snipping Tool (its window or its selection overlay) is in
+/// front, and give the dock back to live glass once a screenshot hold is over.
+fn shot_watch() {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let mut last = (0isize, false);
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.0 as isize != last.0 {
+            let exe = crate::win32::apps_enum::process_image_path(crate::win32::apps_enum::window_pid(fg)).unwrap_or_default().to_ascii_lowercase();
+            last = (fg.0 as isize, exe.ends_with("snippingtool.exe") || exe.ends_with("screenclippinghost.exe"));
+        }
+        if last.1 {
+            *SHOT_UNTIL.lock() = Some(Instant::now() + Duration::from_millis(1500));
+            if !SHOT_ON.swap(true, Ordering::SeqCst) {
+                apply_affinity();
+                wake();
+            }
+        } else if SHOT_ON.load(Ordering::SeqCst) && !shot_active() {
+            SHOT_ON.store(false, Ordering::SeqCst);
+            FORCE_FULL.store(true, Ordering::SeqCst);
+            apply_affinity();
+            wake();
+        }
+    }
+}
+
 pub fn start(sink: Sink) {
+    static WATCH: AtomicBool = AtomicBool::new(false);
+    if !WATCH.swap(true, Ordering::SeqCst) {
+        let _ = std::thread::Builder::new().name("lucent-shot-watch".into()).spawn(shot_watch);
+    }
     let _ = SINK.set(sink);
     std::thread::Builder::new()
         .name("lucent-dxgi".into())
