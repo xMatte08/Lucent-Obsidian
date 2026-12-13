@@ -28,6 +28,8 @@ pub enum Event {
     DisplayReturned,
     /// Another window took the foreground: the fullscreen check runs now.
     Foreground,
+    /// The PC woke from sleep: the bars are made again.
+    Resumed,
 }
 
 /// `lucent-obsidian --lucent-guardian <pid>`: the guardian copy of this exe (started by `guardian::spawn`). Runs it and
@@ -156,6 +158,10 @@ pub fn start_sentinel<E: From<Event> + 'static + Send + std::fmt::Debug>(proxy: 
             SentinelEvent::TaskbarRecreated => Event::TaskbarRecreated,
             SentinelEvent::DisplayReturned => Event::DisplayReturned,
             SentinelEvent::ForegroundChanged(_) => Event::Foreground,
+            SentinelEvent::Resumed => {
+                exit_log("lucent-obsidian: woke from sleep");
+                Event::Resumed
+            }
             _ => return,
         };
         let _ = proxy.lock().send_event(ev.into());
