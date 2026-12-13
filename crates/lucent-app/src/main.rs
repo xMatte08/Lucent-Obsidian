@@ -2053,8 +2053,7 @@ impl App {
                     }
                 }
                 // « Visible dans les captures » is for a screenshot or a recording: it goes back to live glass by itself.
-                // Nostro: resta acceso finché non lo spegne l'utente.
-                if false && self.settings.capture_visible && Instant::now() >= *self.capture_off_at.get_or_insert_with(|| Instant::now() + CAPTURE_VISIBLE_FOR) {
+                if self.settings.capture_visible && Instant::now() >= *self.capture_off_at.get_or_insert_with(|| Instant::now() + CAPTURE_VISIBLE_FOR) {
                     let mut s = self.settings.clone();
                     s.capture_visible = false;
                     self.apply_settings(event_loop, s, true);
