@@ -438,7 +438,7 @@ pub struct Dock {
     /// The window's distance from its edge as main.rs last placed it (CSS px, toward the screen centre).
     pub placed: f32,
     attention_apps: HashSet<String>,
-    attention_phase: Option<(bool, Instant)>,
+    attention_starts: HashMap<String, Instant>,
     /// A second command an action asked for (Â« Ã‰pingler au dock et au menu DÃ©marrer Â»).
     pub pending_cmd: Option<Command>,
     /// Widget side effects chosen in the dock's own menu (hidden icons, Start power): sent with the next frame.
@@ -596,7 +596,7 @@ impl Dock {
             start_list: None,
             placed: 0.0,
             attention_apps: HashSet::new(),
-            attention_phase: None,
+            attention_starts: HashMap::new(),
             pending_cmd: None,
             pending_acts: Vec::new(),
             fold: None,
@@ -1178,37 +1178,45 @@ impl Dock {
             return false;
         }
         self.attention_apps = apps;
-        // Nostro: a new request starts its three jumps again.
-        self.attention_phase = None;
+        // Nostro: each app keeps its own three jumps; one that stopped asking forgets them.
+        self.attention_starts.retain(|id, _| self.attention_apps.contains(id));
         true
     }
 
-    fn attention_frame(&mut self, now: Instant, slots: &[(usize, f32, f32)]) -> (f32, Option<f32>) {
-        let active = self.settings.app_attention_flash && !self.attention_apps.is_empty() && self.slide_target == 0.0
-            && slots.iter().any(|&(i, _, _)| self.apps.get(i).is_some_and(|a| self.attention_apps.contains(&a.id)));
-        if !active {
-            self.attention_phase = None;
-            return (0.0, None);
+    /// Nostro: how high each icon that asks for attention is now, and when to draw again.
+    fn attention_frame(&mut self, now: Instant, slots: &[(usize, f32, f32)]) -> (HashMap<String, f32>, Option<f32>) {
+        let mut lifts = HashMap::new();
+        if !self.settings.app_attention_flash || self.attention_apps.is_empty() || self.slide_target != 0.0 {
+            return (lifts, None);
         }
-        // Nostro: saltella come sul Mac (un salto, un rimbalzo piccolo, una pausa) invece di lampeggiare.
-        let (_, start) = *self.attention_phase.get_or_insert((true, now));
+        // Like on a Mac: a jump, a small hop, a pause; three times, then the icon rests.
         let cycle = ATTENTION_HALF_PERIOD.as_secs_f32() * 2.4;
-        let elapsed = now.saturating_duration_since(start).as_secs_f32();
-        // Three jumps, then the icon rests (it still waits for the app to be opened).
-        if elapsed >= cycle * 3.0 {
-            return (0.0, None);
-        }
-        let t = elapsed % cycle;
         let (jump, hop) = (0.42, 0.22);
         let h = self.size.icon * 0.42;
         let arc = |u: f32| 4.0 * u * (1.0 - u);
-        if t < jump {
-            (h * arc(t / jump), Some(1.0 / 60.0))
-        } else if t < jump + hop {
-            (h * 0.28 * arc((t - jump) / hop), Some(1.0 / 60.0))
-        } else {
-            (0.0, Some(cycle - t))
+        let mut wake: Option<f32> = None;
+        for &(i, _, _) in slots {
+            let Some(app) = self.apps.get(i) else { continue };
+            if !self.attention_apps.contains(&app.id) {
+                continue;
+            }
+            let start = *self.attention_starts.entry(app.id.clone()).or_insert(now);
+            let elapsed = now.saturating_duration_since(start).as_secs_f32();
+            if elapsed >= cycle * 3.0 {
+                continue;
+            }
+            let t = elapsed % cycle;
+            let (lift, next) = if t < jump {
+                (h * arc(t / jump), 1.0 / 60.0)
+            } else if t < jump + hop {
+                (h * 0.28 * arc((t - jump) / hop), 1.0 / 60.0)
+            } else {
+                (0.0, cycle - t)
+            };
+            lifts.insert(app.id.clone(), lift);
+            wake = Some(wake.map_or(next, |w| w.min(next)));
         }
+        (lifts, wake)
     }
 
     /// Apply a fresh app list (saved order first); returns the icon keys the loader must fetch.
@@ -1727,10 +1735,10 @@ impl Dock {
             Some((x, w)) => {
                 let pill = self.pill();
                 let (r, from) = ([x, pill[1] - 200.0, w, pill[3] + 400.0], (p.quads.len(), p.texts.len()));
-                p.clipped(r, |p| self.paint_apps(p, m, &slots, hovered.as_ref(), attention_lift));
+                p.clipped(r, |p| self.paint_apps(p, m, &slots, hovered.as_ref(), &attention_lift));
                 p.fade_ends(m, from, r, self.fades(0));
             }
-            None => self.paint_apps(&mut p, m, &slots, hovered.as_ref(), attention_lift),
+            None => self.paint_apps(&mut p, m, &slots, hovered.as_ref(), &attention_lift),
         }
         self.paint_end(&mut p, m, hovered.as_ref());
         // Widget tiles: their slot, the card height centred in the capsule.
@@ -1920,7 +1928,7 @@ impl Dock {
         }
     }
 
-    fn paint_apps(&self, p: &mut Painter, m: &mut dyn Measure, slots: &[(usize, f32, f32)], hovered: Option<&Key>, attention_lift: f32) {
+    fn paint_apps(&self, p: &mut Painter, m: &mut dyn Measure, slots: &[(usize, f32, f32)], hovered: Option<&Key>, attention_lift: &HashMap<String, f32>) {
         let t = &self.theme;
         let pill = self.pill();
         let pill_cy = pill[1] + pill[3] / 2.0;
@@ -1939,7 +1947,7 @@ impl Dock {
                 quads.push(Quad::new(r[0], r[1], r[2], r[3], t.card_hover).radius(12.0).scaled(press).opacity(a));
             }
             let size = self.size.icon * mo.scale * press;
-            let jump = if self.attention_apps.contains(&app.id) { attention_lift } else { 0.0 };
+            let jump = attention_lift.get(&app.id).copied().unwrap_or(0.0);
             let (icx, icy) = (r[0] + r[2] / 2.0, if self.top() { pill_cy - mo.lift + jump } else { pill_cy + mo.lift - jump });
             let all_min = !app.windows.is_empty() && app.windows.iter().all(|w| w.is_minimized);
             let glyph_alpha = a;
@@ -3314,12 +3322,12 @@ mod tests {
         let slots = d.layout.slots();
         let now = Instant::now();
         assert!(d.set_attention_apps(HashSet::from(["a".to_string()])));
-        assert_eq!(d.attention_frame(now, &slots), (0.0, Some(1.0 / 60.0)));
-        assert!(d.attention_frame(now + Duration::from_millis(210), &slots).0 > 0.0);
-        assert_eq!(d.attention_frame(now + Duration::from_secs(4), &slots), (0.0, None), "three jumps, then rest");
+        assert_eq!(d.attention_frame(now, &slots).1, Some(1.0 / 60.0));
+        assert!(d.attention_frame(now + Duration::from_millis(210), &slots).0.get("a").is_some_and(|&l| l > 0.0));
+        assert_eq!(d.attention_frame(now + Duration::from_secs(4), &slots).1, None, "three jumps, then rest");
         assert!(!d.set_attention_apps(HashSet::from(["a".to_string()])));
         assert!(d.set_attention_apps(HashSet::from(["absent".to_string()])));
-        assert_eq!(d.attention_frame(now, &slots), (0.0, None));
+        assert_eq!(d.attention_frame(now, &slots).1, None);
     }
 
     #[test]
