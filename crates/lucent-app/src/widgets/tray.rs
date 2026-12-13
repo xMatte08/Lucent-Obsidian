@@ -240,9 +240,8 @@ impl DockWidget for Tray {
                     ui.quad(Quad::new(x, y + 2.0, w, head - 8.0, with_alpha(text_c, 0.08)).radius((head - 8.0) / 2.0).border(1.0, with_alpha(text_c, 0.10)));
                     ui.label(&name, size, 600, x + 12.0, w - 24.0, y + 2.0 + (head - 8.0) / 2.0, Align::Center, text_c);
                 }
-                None => {
-                    ui.label(cx.t("widget.hidden-tray.name"), cx.size.small, 500, r[0], r[2], y + 2.0 + (head - 8.0) / 2.0, Align::Center, muted_c);
-                }
+                // No title: the row stays free for the hovered app's name.
+                None => {}
             }
             y += head;
         }
