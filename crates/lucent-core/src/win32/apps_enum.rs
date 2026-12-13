@@ -647,7 +647,7 @@ pub fn list_apps() -> Vec<AppEntry> {
         let pin_aumid = pin.target.strip_prefix(APPS_FOLDER_PREFIX);
         let mut windows = Vec::new();
         for (i, w) in raw.iter().enumerate() {
-            if !used[i] && pin_claims(pin_exe(&pin).as_deref(), pin_aumid, w) {
+            if !used[i] && (pin_claims(pin_exe(&pin).as_deref(), pin_aumid, w) || pin_named_like(&pin, pin_aumid, w)) {
                 used[i] = true;
                 windows.push(to_window(w));
             }
@@ -720,6 +720,17 @@ fn pin_claims(pin_exe: Option<&str>, pin_aumid: Option<&str>, w: &RawWindow) -> 
     }
 }
 
+/// Nostro: a shortcut whose program Lucent could not read (Store apps such as Claude) takes the windows of the
+/// program with the same name.
+fn pin_named_like(pin: &Pin, pin_aumid: Option<&str>, w: &RawWindow) -> bool {
+    if pin.exe.is_some() || pin_aumid.is_some() || w.app_id.is_some() || pin_exe(pin).is_some() {
+        return false;
+    }
+    let stem = w.exe.rsplit(['\\', '/']).next().unwrap_or("");
+    let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+    !stem.is_empty() && stem.eq_ignore_ascii_case(pin.name.trim())
+}
+
 /// A pin's executable claims a window's: the same file, or the same file name somewhere under the pin's folder
 /// (Squirrel apps such as Discord: the shortcut runs `Discord\Discord.exe`, the window is `Discord\app-1.0.x\Discord.exe`).
 fn exe_matches(pin: &str, win: &str) -> bool {
@@ -728,7 +739,8 @@ fn exe_matches(pin: &str, win: &str) -> bool {
     }
     let (p, w) = (pin.to_ascii_lowercase().replace('/', "\\"), win.to_ascii_lowercase().replace('/', "\\"));
     match (p.rsplit_once('\\'), w.rsplit_once('\\')) {
-        (Some((pd, pf)), Some((_, wf))) => pf == wf && w.starts_with(&format!("{pd}\\")),
+        // Nostro: a Squirrel shortcut runs `Discord\Update.exe`, the window is `Discord\app-1.0.x\Discord.exe`.
+        (Some((pd, pf)), Some((_, wf))) => (pf == wf || pf == "update.exe") && w.starts_with(&format!("{pd}\\")),
         _ => false,
     }
 }

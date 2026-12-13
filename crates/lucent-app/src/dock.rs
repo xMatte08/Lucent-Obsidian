@@ -1186,14 +1186,22 @@ impl Dock {
             && slots.iter().any(|&(i, _, _)| self.apps.get(i).is_some_and(|a| self.attention_apps.contains(&a.id)));
         if !active {
             self.attention_phase = None;
-            return (1.0, None);
+            return (0.0, None);
         }
-        let (dim, due) = self.attention_phase.get_or_insert((true, now + ATTENTION_HALF_PERIOD));
-        if now >= *due {
-            *dim = !*dim;
-            *due = now + ATTENTION_HALF_PERIOD;
+        // Nostro: saltella come sul Mac (un salto, un rimbalzo piccolo, una pausa) invece di lampeggiare.
+        let (_, start) = *self.attention_phase.get_or_insert((true, now));
+        let cycle = ATTENTION_HALF_PERIOD.as_secs_f32() * 2.4;
+        let t = now.saturating_duration_since(start).as_secs_f32() % cycle;
+        let (jump, hop) = (0.42, 0.22);
+        let h = self.size.icon * 0.42;
+        let arc = |u: f32| 4.0 * u * (1.0 - u);
+        if t < jump {
+            (h * arc(t / jump), Some(1.0 / 60.0))
+        } else if t < jump + hop {
+            (h * 0.28 * arc((t - jump) / hop), Some(1.0 / 60.0))
+        } else {
+            (0.0, Some(cycle - t))
         }
-        (if *dim { 0.2 } else { 1.0 }, Some((*due - now).as_secs_f32()))
     }
 
     /// Apply a fresh app list (saved order first); returns the icon keys the loader must fetch.
@@ -1583,7 +1591,7 @@ impl Dock {
         let (cx, cy) = (self.cursor.0 - pill[0], self.cursor.1 - pill[1]);
         let over = in_capsule(pill, self.radius(), self.cursor);
         let slots: Vec<(usize, f32, f32)> = self.layout.slots();
-        let (attention_opacity, attention_wake) = self.attention_frame(Instant::now(), &slots);
+        let (attention_lift, attention_wake) = self.attention_frame(Instant::now(), &slots);
         let strip: Vec<(f32, f32)> = slots.iter().map(|&(i, _, w)| (pill[2] / 2.0 + self.pos.get(&self.key(Node::App(i))).copied().unwrap_or(0.0) - w / 2.0, w)).collect();
         let bulge = if self.settings.glass_bulge { magnify::GLASS_BULGE } else { 0.0 };
         let cap = magnify::max_icon_scale(self.size.height / 2.0, self.size.icon / 2.0, 0.0, self.size.height, bulge, magnify::MAG_LIFT);
@@ -1712,10 +1720,10 @@ impl Dock {
             Some((x, w)) => {
                 let pill = self.pill();
                 let (r, from) = ([x, pill[1] - 200.0, w, pill[3] + 400.0], (p.quads.len(), p.texts.len()));
-                p.clipped(r, |p| self.paint_apps(p, m, &slots, hovered.as_ref(), attention_opacity));
+                p.clipped(r, |p| self.paint_apps(p, m, &slots, hovered.as_ref(), attention_lift));
                 p.fade_ends(m, from, r, self.fades(0));
             }
-            None => self.paint_apps(&mut p, m, &slots, hovered.as_ref(), attention_opacity),
+            None => self.paint_apps(&mut p, m, &slots, hovered.as_ref(), attention_lift),
         }
         self.paint_end(&mut p, m, hovered.as_ref());
         // Widget tiles: their slot, the card height centred in the capsule.
@@ -1905,7 +1913,7 @@ impl Dock {
         }
     }
 
-    fn paint_apps(&self, p: &mut Painter, m: &mut dyn Measure, slots: &[(usize, f32, f32)], hovered: Option<&Key>, attention_opacity: f32) {
+    fn paint_apps(&self, p: &mut Painter, m: &mut dyn Measure, slots: &[(usize, f32, f32)], hovered: Option<&Key>, attention_lift: f32) {
         let t = &self.theme;
         let pill = self.pill();
         let pill_cy = pill[1] + pill[3] / 2.0;
@@ -1924,9 +1932,10 @@ impl Dock {
                 quads.push(Quad::new(r[0], r[1], r[2], r[3], t.card_hover).radius(12.0).scaled(press).opacity(a));
             }
             let size = self.size.icon * mo.scale * press;
-            let (icx, icy) = (r[0] + r[2] / 2.0, if self.top() { pill_cy - mo.lift } else { pill_cy + mo.lift });
+            let jump = if self.attention_apps.contains(&app.id) { attention_lift } else { 0.0 };
+            let (icx, icy) = (r[0] + r[2] / 2.0, if self.top() { pill_cy - mo.lift + jump } else { pill_cy + mo.lift - jump });
             let all_min = !app.windows.is_empty() && app.windows.iter().all(|w| w.is_minimized);
-            let glyph_alpha = if self.attention_apps.contains(&app.id) { a * attention_opacity } else { a };
+            let glyph_alpha = a;
             let icon = Quad::new(icx - size / 2.0, icy - size / 2.0, size, size, [0.0; 4]).opacity(glyph_alpha * if all_min && self.settings.dim_minimized { self.settings.minimized_opacity as f32 } else { 1.0 });
             let layers = self.icons.peek(&app.icon_key);
             quads.push(match layers {
@@ -3298,11 +3307,11 @@ mod tests {
         let slots = d.layout.slots();
         let now = Instant::now();
         assert!(d.set_attention_apps(HashSet::from(["a".to_string()])));
-        assert_eq!(d.attention_frame(now, &slots), (0.2, Some(0.5)));
-        assert_eq!(d.attention_frame(now + ATTENTION_HALF_PERIOD, &slots), (1.0, Some(0.5)));
+        assert_eq!(d.attention_frame(now, &slots), (0.0, Some(1.0 / 60.0)));
+        assert!(d.attention_frame(now + Duration::from_millis(210), &slots).0 > 0.0);
         assert!(!d.set_attention_apps(HashSet::from(["a".to_string()])));
         assert!(d.set_attention_apps(HashSet::from(["absent".to_string()])));
-        assert_eq!(d.attention_frame(now, &slots), (1.0, None));
+        assert_eq!(d.attention_frame(now, &slots), (0.0, None));
     }
 
     #[test]
