@@ -78,6 +78,22 @@ static EXCLUDED_AT: Lazy<Mutex<Instant>> = Lazy::new(|| Mutex::new(Instant::now(
 const EXCLUDE_SETTLE: Duration = Duration::from_millis(150);
 /// Dock hidden behind a fullscreen app: nothing to composite, so nothing to capture.
 static PAUSED: AtomicBool = AtomicBool::new(false);
+/// Nostro: until when a screenshot is being taken. The dock then shows in captures and its glass keeps
+/// the last live frame (`hold_for_screenshot`), then goes back to live glass.
+static SHOT_UNTIL: Lazy<Mutex<Option<Instant>>> = Lazy::new(|| Mutex::new(None));
+static SHOT_ON: AtomicBool = AtomicBool::new(false);
+
+fn shot_active() -> bool {
+    SHOT_UNTIL.lock().is_some_and(|t| Instant::now() < t)
+}
+
+/// A screenshot key was pressed: let the dock be captured for `d`, glass frozen on its last frame.
+pub fn hold_for_screenshot(d: Duration) {
+    *SHOT_UNTIL.lock() = Some(Instant::now() + d);
+    SHOT_ON.store(true, Ordering::SeqCst);
+    apply_affinity();
+    wake();
+}
 static FORCE_FULL: AtomicBool = AtomicBool::new(true);
 /// True when the foreground window changed behind the dock: the cached frame may be stale even if DWM
 /// emitted no dirty rects touching the pill, so `WAIT_TIMEOUT` must not merely `republish` it.
@@ -163,7 +179,7 @@ fn wake() {
 /// What to capture: the dock region (liquid-glass theme, known rect, visible dock) and the
 /// Settings window region (while it is open).
 fn targets() -> (Option<RECT>, Option<RECT>) {
-    let frozen = SNAPSHOT.load(Ordering::SeqCst) && SNAP_DONE.load(Ordering::SeqCst);
+    let frozen = (SNAPSHOT.load(Ordering::SeqCst) && SNAP_DONE.load(Ordering::SeqCst)) || shot_active();
     let dock = if !ENABLED.load(Ordering::SeqCst) || PAUSED.load(Ordering::SeqCst) || frozen { None } else { *CAPTURE_RECT.lock() };
     let panel = if PANEL_DONE.load(Ordering::SeqCst) { None } else { *PANEL_RECT.lock() };
     (dock, panel)
@@ -264,7 +280,7 @@ fn apply_affinity() {
     if raw == 0 {
         return;
     }
-    let frozen = SNAPSHOT.load(Ordering::SeqCst) && SNAP_DONE.load(Ordering::SeqCst);
+    let frozen = (SNAPSHOT.load(Ordering::SeqCst) && SNAP_DONE.load(Ordering::SeqCst)) || shot_active();
     // The Start menu's still is being taken behind the dock: it stays excluded until then.
     let menu_still = raw == PANEL_HWND.load(Ordering::SeqCst) && !PANEL_DONE.load(Ordering::SeqCst) && PANEL_RECT.lock().is_some();
     let wanted = if menu_still { WDA_EXCLUDEFROMCAPTURE } else { wanted_affinity(ENABLED.load(Ordering::SeqCst), PAUSED.load(Ordering::SeqCst), frozen) };
@@ -276,6 +292,13 @@ fn apply_affinity() {
 /// Called from the 500 ms watcher: re-assert the wanted affinity if a style change dropped it.
 /// (Extra docks re-assert their own on every pass of their capture thread.)
 pub fn verify_affinity() {
+    if SHOT_ON.load(Ordering::SeqCst) && !shot_active() {
+        SHOT_ON.store(false, Ordering::SeqCst);
+        FORCE_FULL.store(true, Ordering::SeqCst);
+        apply_affinity();
+        wake();
+        return;
+    }
     apply_affinity();
 }
 

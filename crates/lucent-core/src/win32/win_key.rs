@@ -190,6 +190,8 @@ const WM_ALT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x34;
 const WM_ALT_ACK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x35;
 /// Helper -> the dock process: a volume key went down (WPARAM = its virtual-key code).
 const WM_VOL: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x36;
+/// Nostro: helper -> the dock process: a screenshot key went down.
+const WM_SHOT: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 0x37;
 /// Without an answer after this long, Alt+Tab goes to Windows.
 const ALT_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
 /// What the helper hooks (`KEYS`).
@@ -343,6 +345,10 @@ fn start_or_stop(dock: Option<HWND>) {
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     if msg.message == WM_OPEN_SEARCH {
                         let _ = std::thread::Builder::new().name("lucent-winkey-open".into()).spawn(open_search);
+                        continue;
+                    }
+                    if msg.message == WM_SHOT {
+                        crate::graphics::dxgi_capture::hold_for_screenshot(std::time::Duration::from_secs(4));
                         continue;
                     }
                     if msg.message == WM_VOL {
@@ -537,6 +543,17 @@ fn alt_tab(vk: u32, pressed: bool, alt: bool) -> bool {
 unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED, PostThreadMessageW, WM_KEYDOWN, WM_SYSKEYDOWN};
     let keys = KEYS.load(Ordering::SeqCst);
+    // Nostro: Stamp, Win+Stamp, Alt+Stamp, Win+Shift+S: the dock shows in the screenshot.
+    if code == HC_ACTION as i32 && matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        let info = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
+        let held = |vk: i32| unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000 != 0;
+        let snip = info.vkCode == 0x53 && (held(0x5B) || held(0x5C)) && held(0x10);
+        if (info.vkCode == 0x2C || snip) && info.dwExtraInfo != OWN_INPUT {
+            let tid = TARGET_THREAD.load(Ordering::SeqCst);
+            let _ = unsafe { PostThreadMessageW(tid, WM_SHOT, WPARAM(0), LPARAM(0)) };
+        }
+    }
     if code == HC_ACTION as i32 && keys & KEYS_VOL != 0 {
         let info = unsafe { &*(lp.0 as *const KBDLLHOOKSTRUCT) };
         // VK_VOLUME_MUTE, VK_VOLUME_DOWN, VK_VOLUME_UP; a knob's driver may inject them, and those count too.
